@@ -2,7 +2,9 @@
 pub type M = nalgebra::DMatrix<f64>;
 pub mod dma;
 pub mod favar;
+pub mod input;
 pub mod sv;
+pub mod var;
 
 /// Frozen-date structural responses and cumulative variance shares, impact first.
 pub struct Responses {
@@ -99,7 +101,7 @@ impl Responses {
                         let mut col = out[j];
                         for (a, &scale) in block.iter().zip(&past[j]) {
                             for i in 0..N {
-                                col[i] += a[i] * scale
+                                col[i] = a[i].mul_add(scale, col[i])
                             }
                         }
                         out[j] = col;
@@ -109,7 +111,7 @@ impl Responses {
             let mut total = [0.; N];
             for j in 0..N {
                 for (i, s) in total.iter_mut().enumerate() {
-                    squares[j][i] += out[j][i] * out[j][i];
+                    squares[j][i] = out[j][i].mul_add(out[j][i], squares[j][i]);
                     *s += squares[j][i];
                 }
             }

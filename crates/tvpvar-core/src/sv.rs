@@ -30,6 +30,8 @@ pub struct Draw {
     pub q: M,
     pub s: Vec<M>,
     pub w: Vec<f64>,
+    /// Acceptance of the KSC proposal, before the conditional slice sweep.
+    pub accepted: Vec<bool>,
 }
 impl Draw {
     pub fn impact(&self, t: usize) -> Result<M, String> {
@@ -45,8 +47,11 @@ impl Draw {
                 .transpose()
                 .map(|h| (0.5 * h).exp()),
         );
-        a.solve_lower_triangular(&d)
-            .ok_or_else(|| "singular impact".into())
+        let impact = a.solve_lower_triangular(&d).ok_or("singular impact")?;
+        if d.diagonal().iter().any(|&v| v <= 0.) || impact.iter().any(|v| !v.is_finite()) {
+            return Err("volatility out of range".into());
+        }
+        Ok(impact)
     }
     pub fn responses(&self, t: usize, horizons: usize) -> Result<Responses, String> {
         let a = self.impact(t)?;
@@ -266,8 +271,77 @@ fn mixture(z: f64) -> ([f64; 7], f64) {
     }
     (w, max + sum.ln())
 }
-fn correction(z: f64, log_mix: f64) -> f64 {
-    0.5 * (z - z.exp()) - log_mix
+// The floor belongs only to the auxiliary KSC observation. The target uses
+// the original Gaussian residual, including when it is exactly zero.
+fn correction(log_square: f64, h: f64, log_mix: f64) -> f64 {
+    -0.5 * (h + (log_square - h).exp()) - log_mix
+}
+
+// Murray, Adams & MacKay (2010), applied to Gaussian random-walk bridges.
+// Randomize block boundaries so no date is always adjacent to a fixed endpoint.
+fn slice_bridges(h: &mut [f64], log_sq: &[f64], q: f64, rng: &mut StdRng) -> Result<(), String> {
+    use std::f64::consts::TAU;
+    const BLOCK: usize = 32;
+    let mut start = 0;
+    let mut end = rng.random_range(1..=BLOCK).min(h.len());
+    let sd = q.sqrt();
+    while start < h.len() {
+        let n = end - start;
+        let left = if start == 0 { 0. } else { h[start - 1] };
+        let initial = if start == 0 { 1. } else { q };
+        let mut center = [left; BLOCK];
+        let mut noise = [0.; BLOCK];
+        let mut candidate = [0.; BLOCK];
+        noise[0] = initial.sqrt() * rng.sample::<f64, _>(StandardNormal);
+        for j in 1..n {
+            noise[j] = noise[j - 1] + sd * rng.sample::<f64, _>(StandardNormal);
+        }
+        if end < h.len() {
+            // Condition the simulated walk on the next fixed state.
+            let terminal = noise[n - 1] + sd * rng.sample::<f64, _>(StandardNormal);
+            for j in 0..n {
+                let gain = (initial + j as f64 * q) / (initial + n as f64 * q);
+                center[j] += gain * (h[end] - left);
+                noise[j] -= gain * terminal;
+            }
+        }
+        let likelihood = |v: &[f64]| -> f64 {
+            -0.5 * v
+                .iter()
+                .zip(&log_sq[start..end])
+                .map(|(&x, &s)| x + (s - x).exp())
+                .sum::<f64>()
+        };
+        let current = likelihood(&h[start..end]);
+        if !current.is_finite() {
+            return Err("nonfinite volatility likelihood".into());
+        }
+        let threshold = current + (-rng.random::<f64>()).ln_1p();
+        let mut angle = TAU * rng.random::<f64>();
+        let (mut lo, mut hi) = (angle - TAU, angle);
+        loop {
+            let (sin, cos) = angle.sin_cos();
+            for j in 0..n {
+                candidate[j] = center[j] + (h[start + j] - center[j]) * cos + noise[j] * sin;
+            }
+            if likelihood(&candidate[..n]) >= threshold {
+                h[start..end].copy_from_slice(&candidate[..n]);
+                break;
+            }
+            if angle == 0. || hi - lo <= f64::EPSILON {
+                return Err("volatility slice bracket collapsed".into());
+            }
+            if angle < 0. {
+                lo = angle
+            } else {
+                hi = angle
+            }
+            angle = lo + (hi - lo) * rng.random::<f64>();
+        }
+        start = end;
+        end = (end + BLOCK).min(h.len());
+    }
+    Ok(())
 }
 
 fn chain(y: &M, c: &Config, seed: u64) -> Result<Vec<Draw>, String> {
@@ -283,6 +357,8 @@ fn chain(y: &M, c: &Config, seed: u64) -> Result<Vec<Draw>, String> {
     vol.z.fill(1.);
     let mut w = vec![c.drift[2]; n];
     let mut logs = vec![0.; t];
+    let mut exact = vec![0.; t];
+    let mut accepted = vec![false; n];
     let mut residual = M::zeros(t, n);
     let x = M::from_fn(k, t, |j, s| {
         if j == 0 {
@@ -297,6 +373,9 @@ fn chain(y: &M, c: &Config, seed: u64) -> Result<Vec<Draw>, String> {
             for i in 0..n {
                 b.y[(i, s)] = 0.;
                 b.r[(i, s)] = h[(s, i)].exp();
+                if !b.r[(i, s)].is_finite() || b.r[(i, s)] <= 0. {
+                    return Err("invalid volatility state".into());
+                }
                 for j in 0..=i {
                     let weight = a[s][(i, j)];
                     b.y[(i, s)] += weight * y[(s + c.lags, j)];
@@ -317,7 +396,7 @@ fn chain(y: &M, c: &Config, seed: u64) -> Result<Vec<Draw>, String> {
             let i = idx + 1;
             for s in 0..t {
                 row.y[(0, s)] = residual[(s, i)];
-                row.r[(0, s)] = h[(s, i)].exp();
+                row.r[(0, s)] = b.r[(i, s)];
                 for j in 0..i {
                     row.z[(j, s)] = -residual[(s, j)]
                 }
@@ -336,7 +415,11 @@ fn chain(y: &M, c: &Config, seed: u64) -> Result<Vec<Draw>, String> {
             let mut ratio = 0.;
             for s in 0..t {
                 let e: f64 = (0..=i).map(|j| a[s][(i, j)] * residual[(s, j)]).sum();
-                logs[s] = 2. * e.abs().max(f64::MIN_POSITIVE).ln();
+                if !e.is_finite() {
+                    return Err("nonfinite structural residual".into());
+                }
+                exact[s] = 2. * e.abs().ln();
+                logs[s] = exact[s].max(f64::EPSILON.ln());
                 let z = logs[s] - h[(s, i)];
                 let (cdf, l) = mixture(z);
                 let u = rng.random::<f64>() * cdf[6];
@@ -344,25 +427,29 @@ fn chain(y: &M, c: &Config, seed: u64) -> Result<Vec<Draw>, String> {
                 vol.y[(0, s)] = logs[s] - m + 1.2704;
                 vol.r[(0, s)] = v;
                 if c.correct {
-                    ratio -= correction(z, l)
+                    ratio -= correction(exact[s], h[(s, i)], l)
                 }
             }
             vol.sample(&mut rng)?;
             if c.correct {
                 for (s, &log) in logs.iter().enumerate() {
                     let z = log - vol.x[(0, s)];
-                    ratio += correction(z, mixture(z).1);
+                    ratio += correction(exact[s], vol.x[(0, s)], mixture(z).1);
                 }
             }
-            if !c.correct || rng.random::<f64>().ln() < ratio {
-                for s in 0..t {
-                    h[(s, i)] = vol.x[(0, s)]
-                }
-            } else {
-                for s in 0..t {
-                    vol.x[(0, s)] = h[(s, i)]
-                }
+            if ratio.is_nan() {
+                return Err("undefined volatility acceptance ratio".into());
             }
+            accepted[i] = !c.correct || rng.random::<f64>().ln() < ratio;
+            if !accepted[i] {
+                vol.x.as_mut_slice().copy_from_slice(h.column(i).as_slice())
+            }
+            if c.correct {
+                slice_bridges(vol.x.as_mut_slice(), &exact, w[i], &mut rng)?;
+            }
+            h.column_mut(i)
+                .as_mut_slice()
+                .copy_from_slice(vol.x.as_slice());
             vol.drift(&mut rng)?;
             w[i] = vol.q[(0, 0)];
         }
@@ -376,13 +463,14 @@ fn chain(y: &M, c: &Config, seed: u64) -> Result<Vec<Draw>, String> {
                 q: b.q.clone(),
                 s: rows.iter().map(|r| r.q.clone()).collect(),
                 w: w.clone(),
+                accepted: accepted.clone(),
             });
         }
     }
     Ok(out)
 }
 
-/// Independent seeded chains in seed order. One worker per seed.
+/// Independent seeded chains in seed order. Concurrent workers are bounded by available CPUs.
 pub fn fit(y: &M, c: &Config, seeds: &[u64]) -> Result<Vec<Vec<Draw>>, String> {
     if c.lags == 0
         || c.lags >= y.nrows()
@@ -399,19 +487,77 @@ pub fn fit(y: &M, c: &Config, seeds: &[u64]) -> Result<Vec<Vec<Draw>>, String> {
     {
         return Err("invalid observations, priors, chain seeds or schedule".into());
     }
-    std::thread::scope(|scope| {
-        let handles = seeds
-            .iter()
-            .map(|&seed| {
-                std::thread::Builder::new()
-                    .spawn_scoped(scope, move || chain(y, c, seed))
-                    .map_err(|e| e.to_string())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        handles
-            .into_iter()
-            .map(|h| h.join().map_err(|_| "chain worker panicked")?)
-            .collect()
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut result = Vec::new();
+    for batch in seeds.chunks(workers) {
+        let draws = std::thread::scope(|scope| {
+            let handles = batch
+                .iter()
+                .map(|&seed| {
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || chain(y, c, seed))
+                        .map_err(|e| e.to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            handles
+                .into_iter()
+                .map(|h| h.join().map_err(|_| "chain worker panicked")?)
+                .collect::<Result<Vec<_>, String>>()
+        })?;
+        result.extend(draws);
+    }
+    Ok(result)
+}
+
+pub struct Summary {
+    pub quantiles: [f64; 3],
+    pub split_rhat: Option<f64>,
+}
+
+/// Chain-major equal-length draws. Classical split R-hat omits odd middle draws.
+/// Quantiles use linear interpolation at (N-1)p, including all retained draws.
+pub fn summarize(mut values: Vec<f64>, draws: usize) -> Result<Summary, String> {
+    if draws == 0
+        || values.is_empty()
+        || !values.len().is_multiple_of(draws)
+        || values.iter().any(|x| !x.is_finite())
+    {
+        return Err("invalid chain lengths or nonfinite draws".into());
+    }
+    let minimum = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let maximum = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let half = draws / 2;
+    let mut split_rhat = None;
+    if half >= 2
+        && values.len() / draws >= 2
+        && maximum - minimum > 4. * f64::EPSILON * maximum.abs().max(minimum.abs())
+    {
+        let mut means = Vec::new();
+        let mut within = 0.;
+        for chain in values.chunks_exact(draws) {
+            for part in [&chain[..half], &chain[draws - half..]] {
+                let mean = part.iter().sum::<f64>() / half as f64;
+                within += part.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (half - 1) as f64;
+                means.push(mean);
+            }
+        }
+        within /= means.len() as f64;
+        let grand = means.iter().sum::<f64>() / means.len() as f64;
+        let between =
+            means.iter().map(|m| (m - grand).powi(2)).sum::<f64>() / (means.len() - 1) as f64;
+        let r = ((half - 1) as f64 / half as f64 + between / within).sqrt();
+        if within > 0. && r.is_finite() {
+            split_rhat = Some(r)
+        }
+    }
+    values.sort_unstable_by(f64::total_cmp);
+    let quantiles = [0.05, 0.5, 0.95].map(|p| {
+        let x = (values.len() - 1) as f64 * p;
+        values[x.floor() as usize] * (1. - x.fract()) + values[x.ceil() as usize] * x.fract()
+    });
+    Ok(Summary {
+        quantiles,
+        split_rhat,
     })
 }
 

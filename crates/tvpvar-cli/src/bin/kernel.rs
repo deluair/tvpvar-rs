@@ -5,6 +5,7 @@ use std::{
 };
 use tvpvar_core::{M, Responses};
 fn main() {
+    let threads: usize = std::env::args().nth(1).unwrap().parse().unwrap();
     let mut raw = Vec::new();
     std::io::stdin().read_to_end(&mut raw).unwrap();
     let v: Vec<_> = raw
@@ -29,12 +30,19 @@ fn main() {
         .collect();
     assert!(!inputs.is_empty());
     let mut inputs = inputs;
+    let size = inputs.len().div_ceil(threads);
     for i in 0..11 {
         let now = Instant::now();
-        for (b, a, r) in &mut inputs {
-            r.compute(black_box(b), a).unwrap();
-            black_box(&r);
-        }
+        std::thread::scope(|scope| {
+            for batch in inputs.chunks_mut(size) {
+                scope.spawn(move || {
+                    for (b, a, r) in batch {
+                        r.compute(black_box(b), a).unwrap();
+                        black_box(&r);
+                    }
+                });
+            }
+        });
         let ns = now.elapsed().as_nanos();
         if i >= 2 {
             eprintln!("{ns}")

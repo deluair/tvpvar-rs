@@ -30,6 +30,7 @@ pub struct Filter {
     sigma: M,
     lower: M,
     px: Vec<f64>,
+    predictive_variance: Vec<f64>,
     forecast: Vec<f64>,
     residual: Vec<f64>,
     work: Vec<f64>,
@@ -63,6 +64,7 @@ impl Filter {
             sigma: M::identity(n, n),
             lower: M::identity(n, n),
             px: vec![0.; k],
+            predictive_variance: vec![0.; n],
             forecast: vec![0.; n],
             residual: vec![0.; n],
             work: vec![0.; n],
@@ -84,6 +86,10 @@ impl Filter {
         &self.forecast
     }
 
+    /// Marginal predictive variances for the last scored targets, before assimilation.
+    pub fn predictive_variance(&self) -> &[f64] {
+        &self.predictive_variance
+    }
     /// Score y under the predictive Gaussian, then assimilate it.
     /// x = [1, y(t-1)', ..., y(t-p)']. Returns the joint log density.
     pub fn update(&mut self, x: &[f64], y: &[f64]) -> Result<f64, String> {
@@ -116,6 +122,10 @@ impl Filter {
         let mut log_det = 0.;
         let mut norm = 0.;
         for (i, &obs) in y.iter().enumerate() {
+            self.predictive_variance[i] = self.sigma[(i, i)] * scale;
+            if !self.predictive_variance[i].is_finite() || self.predictive_variance[i] <= 0. {
+                return Err("invalid marginal variance".into());
+            }
             let e = obs - self.forecast[i];
             self.residual[i] = e;
             // The leading Cholesky block factors the marginal target covariance.
@@ -194,6 +204,10 @@ impl Filter {
 pub struct Output {
     /// DMA means using predicted weights, before observing each row.
     pub forecast: M,
+    /// Marginal predictive variances including disagreement between models.
+    pub variance: M,
+    /// One-step mixture log predictive density.
+    pub log_score: Vec<f64>,
     /// Posterior model probabilities after each observation.
     pub weights: M,
     /// Prior model probabilities before each observation.
@@ -204,12 +218,13 @@ pub struct Output {
     pub filters: Vec<Filter>,
 }
 
-fn normalize(logs: &mut [f64]) {
+fn normalize(logs: &mut [f64]) -> f64 {
     let max = logs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let sum = logs.iter().map(|x| (x - max).exp()).sum::<f64>().ln();
     for v in logs {
         *v = (*v - max) - sum;
     }
+    max + sum
 }
 
 /// Compare lag orders, discounts and prior scales over common outcomes.
@@ -264,6 +279,8 @@ pub fn fit_subsets(
         .collect::<Result<Vec<_>, _>>()?;
     let mut logs = vec![0.; m];
     let mut forecast = M::zeros(t - p, targets);
+    let mut variance = M::zeros(t - p, targets);
+    let mut log_score = Vec::with_capacity(t - p);
     let mut weights = M::zeros(t - p, m);
     let mut predicted_weights = M::zeros(t - p, m);
     let mut log_density = M::zeros(t - p, m);
@@ -291,13 +308,28 @@ pub fn fit_subsets(
             log_density[(r, j)] = score;
             logs[j] += score;
         }
-        normalize(&mut logs);
+        for (j, f) in filters.iter().enumerate() {
+            for i in 0..targets {
+                variance[(r, i)] += predicted_weights[(r, j)]
+                    * (f.predictive_variance[i] + (f.forecast[i] - forecast[(r, i)]).powi(2));
+            }
+        }
+        if variance.row(r).iter().any(|v| !v.is_finite()) {
+            return Err("predictive variance overflow".into());
+        }
+        let score = normalize(&mut logs);
+        if !score.is_finite() {
+            return Err("mixture log density overflow".into());
+        }
+        log_score.push(score);
         for (j, v) in logs.iter().enumerate() {
             weights[(r, j)] = v.exp();
         }
     }
     Ok(Output {
         forecast,
+        variance,
+        log_score,
         weights,
         predicted_weights,
         log_density,

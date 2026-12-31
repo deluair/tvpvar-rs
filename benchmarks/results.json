@@ -1,67 +1,234 @@
 {
-  "kernel": "rolling VAR(2) IRF + cumulative FEVD",
-  "windows": 123,
+  "kernel": "VAR(2) IRF and cumulative FEVD",
+  "tolerance": 1e-10,
+  "profile": "opt-level=3 lto=fat codegen-units=1",
+  "window_preparation": "standardized principal scores, ridge VAR penalty I, lower Cholesky",
+  "timed": "response recursion and normalization including native worker launch and join",
+  "excluded": "process startup, input, PCA, fitting, allocation of output buffers, serialization",
+  "numpy_execution": "batched matmul, cumsum and reductions in a single Python thread",
+  "runs": 9,
   "n": 12,
   "horizons": 40,
   "warmups": 2,
-  "samples_ns": {
-    "numpy": [
-      19451375,
-      19337709,
-      19794583,
-      20999917,
-      19629125,
-      19313209,
-      19691250,
-      19253250,
-      19266500
-    ],
-    "clang": [
-      3136000,
-      3075000,
-      2964000,
-      2849000,
-      2765000,
-      2644000,
-      2679000,
-      2723000,
-      2675000
-    ],
-    "rust": [
-      1473542,
-      1459458,
-      1406750,
-      1405417,
-      1402708,
-      1351542,
-      1353125,
-      1349750,
-      1320541
-    ]
-  },
-  "median_ns": {
-    "numpy": 19451375,
-    "clang": 2765000,
-    "rust": 1402708
-  },
-  "speedup": {
-    "numpy": 13.867016513771933,
-    "clang": 1.971187160834614
-  },
-  "sha256": {
-    "numpy": "02988d9ca0a20d6b5c33c5a6028fa5eec470611f8d875968445d36941239c215",
-    "clang": "02988d9ca0a20d6b5c33c5a6028fa5eec470611f8d875968445d36941239c215",
-    "rust": "02988d9ca0a20d6b5c33c5a6028fa5eec470611f8d875968445d36941239c215"
-  },
-  "input_sha256": "f39b5a7cda990f17cd48de0b563f5b4fd890bd3bf955fb9d4cbee77eb6a6e4c3",
-  "dataset_sha256": "d93c0d3a7a77ef83c3af14e46032bb1d02ae3a512b22ab94159a8ca226fcf708",
-  "host": "macOS-27.3.1-arm64-arm-64bit-Mach-O",
+  "threads_native": 6,
+  "blas_threads": 1,
+  "host": "macOS-27.3.1-arm64-arm-64bit",
+  "measured_utc": "2026-12-31T04:52:56+00:00",
   "arch": "arm64",
   "cpu": "Apple M5 Max",
-  "python": "3.13.18",
-  "numpy": "2.5.5",
+  "logical_cpus": 18,
+  "memory_bytes": 38654705664,
+  "empirical": {
+    "policy_irfs_and_fevd": {
+      "INDPRO": [
+        0.0,
+        0.000966376364709715,
+        -0.00012245303613253082,
+        0.019446781308048066
+      ],
+      "UNRATE": [
+        0.0,
+        -0.04681074221319358,
+        0.002580527380393196,
+        0.022452960386833785
+      ],
+      "PAYEMS": [
+        0.0,
+        0.0007586992848141127,
+        7.991849391399276e-06,
+        0.02837195056736631
+      ],
+      "GS10": [
+        0.06958699682243336,
+        0.04091617088775939,
+        0.0030039854040019597,
+        0.645484012207485
+      ]
+    },
+    "policy_sd": 0.4294297452997051,
+    "var_beta": 0.44706824607335355,
+    "var_se": {
+      "ols": 0.035183541848951456,
+      "hc0": 0.09547439856031621,
+      "hc1": 0.09577529561441037,
+      "hc2": 0.10524723050665326,
+      "hc3": 0.11802361021223792,
+      "hac:12": 0.08545126967543472,
+      "crv1:12": 0.058108028049882694,
+      "crv2:12": 0.06628147199269797,
+      "crv3:12": 0.08395666813166296
+    },
+    "sv_last": [
+      {
+        "q05": -5.605842211034325,
+        "median": -4.317796111423936,
+        "q95": -2.858437951346196,
+        "split_rhat": 1.0168410791784295,
+        "acceptance": 0.414
+      },
+      {
+        "q05": -6.6758985152576376,
+        "median": -5.538657174119518,
+        "q95": -3.9576135384996918,
+        "split_rhat": 0.9975254895106253,
+        "acceptance": 0.322
+      }
+    ],
+    "dma_rows": 6746
+  },
+  "statsmodels": "0.15.0",
+  "python": "3.12.14",
+  "numpy": "2.6.0",
   "scipy": "1.18.1",
   "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
   "clang": "Apple clang version 21.0.0 (clang-2100.3.34.2)",
-  "c_flags": "-O3 -ffp-contract=off"
+  "rscript": null,
+  "rustflags": "-C target-cpu=native",
+  "c_flags": "-std=c11 -O3 -mcpu=native -pthread -Wall -Wextra -Werror",
+  "dataset_sha256": {
+    "monthly": "a39d8985bc5926a0e9f7fdfe23071472f0550ea727e14c42cfba7f94364360c6",
+    "industries": "3f891229ebf4511f023b0f7610aa91f357a40b7650c0b67d4481cd2c3e9dd539",
+    "FEDFUNDS": "7e5e2231b51b81124cf04ec3b8bb9c0fa789fa61a18d0de72560683ab8c02849",
+    "macrodata": "d93c0d3a7a77ef83c3af14e46032bb1d02ae3a512b22ab94159a8ca226fcf708"
+  },
+  "workloads": [
+    {
+      "dataset": "monthly",
+      "observations": 799,
+      "series": 110,
+      "window": 120,
+      "stride": 1,
+      "windows": 680,
+      "principal_components": 11,
+      "include_policy": true,
+      "response_rows": 326400,
+      "output_values": 7833600,
+      "input_sha256": "59104575fa3f314369795562fac558ae138328e223076e0fbc4385ba37207358",
+      "output_sha256": {
+        "numpy": "150adf19e50cf99f1186007186351322fe3d8291d6a87cc269f4be19d323a958",
+        "rust": "d37806ba86351de78c7a4e5bd148715498180ff6217b5903846782423b27835c",
+        "clang": "d37806ba86351de78c7a4e5bd148715498180ff6217b5903846782423b27835c"
+      },
+      "max_abs_error": {
+        "rust_vs_numpy": 2.4868995751603507e-14,
+        "clang_vs_numpy": 2.4868995751603507e-14,
+        "rust_vs_clang": 0.0
+      },
+      "companion_max_abs_error": 2.4868995751603507e-14,
+      "samples_ns": {
+        "numpy": [
+          23570208,
+          23673542,
+          23478292,
+          23484875,
+          23618292,
+          23463500,
+          23382000,
+          23309750,
+          23422667
+        ],
+        "rust": [
+          1293125,
+          1235000,
+          1238292,
+          1230000,
+          1225167,
+          1206167,
+          1214958,
+          1214959,
+          1210500
+        ],
+        "clang": [
+          2905000,
+          2896000,
+          2783000,
+          2849000,
+          2816000,
+          2837000,
+          2836000,
+          2823000,
+          2858000
+        ]
+      },
+      "median_ns": {
+        "numpy": 23478292,
+        "rust": 1225167,
+        "clang": 2837000
+      },
+      "speedup": {
+        "numpy": 19.163340181379354,
+        "rust": 1.0,
+        "clang": 2.3156026892660346
+      }
+    },
+    {
+      "dataset": "industries",
+      "observations": 6748,
+      "series": 49,
+      "window": 252,
+      "stride": 5,
+      "windows": 1301,
+      "principal_components": 12,
+      "include_policy": false,
+      "response_rows": 624480,
+      "output_values": 14987520,
+      "input_sha256": "26b712e499f6ce8409a34ae5351fe77fd2e2ccad4cd1d5ec6050e39ab986ba4d",
+      "output_sha256": {
+        "numpy": "119500a35c6907ae85662a2b31d30e1c313f14e4b8375f55c3934d998d3b5baf",
+        "rust": "50f42a0dd9519e232d28a239a14690dc12169d5ae7f580e1b1499f1e6cc96405",
+        "clang": "50f42a0dd9519e232d28a239a14690dc12169d5ae7f580e1b1499f1e6cc96405"
+      },
+      "max_abs_error": {
+        "rust_vs_numpy": 8.881784197001252e-16,
+        "clang_vs_numpy": 8.881784197001252e-16,
+        "rust_vs_clang": 0.0
+      },
+      "companion_max_abs_error": 8.881784197001252e-16,
+      "samples_ns": {
+        "numpy": [
+          47472167,
+          47198375,
+          47346000,
+          47104167,
+          47076834,
+          47257416,
+          47152167,
+          47229833,
+          47057125
+        ],
+        "rust": [
+          2921833,
+          2898959,
+          2736208,
+          2898833,
+          2899291,
+          2898416,
+          2896709,
+          2891209,
+          2895375
+        ],
+        "clang": [
+          5358000,
+          5374000,
+          5343000,
+          5382000,
+          5359000,
+          5434000,
+          5403000,
+          5394000,
+          5405000
+        ]
+      },
+      "median_ns": {
+        "numpy": 47198375,
+        "rust": 2898416,
+        "clang": 5382000
+      },
+      "speedup": {
+        "numpy": 16.28419626444237,
+        "rust": 1.0,
+        "clang": 1.8568763076107777
+      }
+    }
+  ]
 }

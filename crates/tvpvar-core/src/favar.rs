@@ -16,6 +16,35 @@ pub struct Fit {
 }
 
 impl Fit {
+    /// Cumulative shares of common-component variance. Measurement noise is excluded.
+    pub fn project_path(&self, responses: &crate::Responses) -> Result<crate::Responses, String> {
+        if responses.irf.is_empty() {
+            return Err("empty response path".into());
+        }
+        let mut irf = Vec::new();
+        let mut fevd = Vec::new();
+        let mut squares = M::zeros(self.loadings.nrows(), self.loadings.ncols());
+        for r in &responses.irf {
+            if !r.is_square() {
+                return Err("expected square responses".into());
+            }
+            let projected = self.project(r)?;
+            for (sum, &v) in squares.iter_mut().zip(projected.iter()) {
+                *sum += v * v
+            }
+            let mut shares = squares.clone();
+            for mut row in shares.row_iter_mut() {
+                let total = row.sum();
+                if !total.is_finite() || total <= 0. {
+                    return Err("undefined indicator variance shares".into());
+                }
+                row.unscale_mut(total);
+            }
+            irf.push(projected);
+            fevd.push(shares);
+        }
+        Ok(crate::Responses { irf, fevd })
+    }
     /// Columns can represent shocks at one horizon or horizons for one shock.
     pub fn project(&self, responses: &M) -> Result<M, String> {
         if responses.nrows() != self.loadings.ncols() || !finite(responses) {
@@ -125,10 +154,11 @@ impl Data {
 
 fn scores(data: M, k: usize) -> Result<M, String> {
     let t = data.nrows();
+    let size = t.max(data.ncols());
     let svd = data
         .try_svd(true, false, f64::EPSILON * 5., 10000)
         .ok_or("PCA failed to converge")?;
-    if svd.singular_values[k - 1] <= svd.singular_values[0] * f64::EPSILON * t as f64 {
+    if svd.singular_values[k - 1] <= svd.singular_values[0] * f64::EPSILON * size as f64 {
         return Err("insufficient PCA rank".into());
     }
     Ok(svd.u.ok_or("missing PCA scores")?.columns(0, k) * (t as f64).sqrt())
@@ -146,7 +176,7 @@ fn ols(x: &M, y: &M) -> Result<M, String> {
     Ok(svd.solve(y, tol)?)
 }
 
-fn design(z: &M, p: usize) -> M {
+pub(crate) fn design(z: &M, p: usize) -> M {
     let d = z.ncols();
     M::from_fn(z.nrows() - p, 1 + p * d, |i, j| {
         if j == 0 {
@@ -182,6 +212,14 @@ pub fn pca(panel: &M, policy: &[f64], slow: &[bool], k: usize, p: usize) -> Resu
     let y = z.rows(p, t - p).into_owned();
     let a = ols(&x, &y)?;
     let e = y - x * &a;
+    let singular = e
+        .clone()
+        .try_svd(false, false, 5. * f64::EPSILON, 10000)
+        .ok_or("innovation SVD failed")?
+        .singular_values;
+    if singular.min() <= singular.max() * e.nrows() as f64 * f64::EPSILON {
+        return Err("rank deficient VAR innovations".into());
+    }
     let sigma = e.tr_mul(&e) / (t - p) as f64;
     if sigma.clone().cholesky().is_none() {
         return Err("singular VAR innovations".into());
@@ -251,14 +289,21 @@ fn measure(data: &Data, z: &M, slow: &[bool], rng: &mut StdRng) -> Result<(M, Ve
                 l[(i, a)] = 1.;
                 variance[i] = (2. + (col - z.column(a)).norm_squared()) / chi(t + 4, rng);
             } else {
-                let scale =
-                    2. + col.norm_squared() - means.column(i).dot(&rhs.column(i).rows(0, m));
+                let slope = means.column(i);
+                let mut scale = 2. + 0.1 * slope.norm_squared();
+                for s in 0..t {
+                    let prediction = (0..m).map(|j| z[(s, j)] * slope[j]).sum::<f64>();
+                    scale += (col[s] - prediction).powi(2);
+                }
                 variance[i] = scale / chi(t + 4, rng);
                 for j in 0..m {
                     l[(i, j)] = means[(j, i)] + variance[i].sqrt() * noise[(j, i)]
                 }
             }
         }
+    }
+    if variance.iter().any(|v| !v.is_finite() || *v <= 0.) {
+        return Err("invalid measurement variance".into());
     }
     Ok((l, variance))
 }
