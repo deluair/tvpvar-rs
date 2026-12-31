@@ -1,0 +1,10 @@
+[package]
+name="tvpvar-core"
+version="0.1.0"
+edition="2024"
+license="MIT"
+
+[dependencies]
+nalgebra={version="0.34",default-features=false,features=["std"]}
+rand="0.9"
+rand_distr="0.5"
