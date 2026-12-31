@@ -87,6 +87,10 @@ impl Filter {
     /// Score y under the predictive Gaussian, then assimilate it.
     /// x = [1, y(t-1)', ..., y(t-p)']. Returns the joint log density.
     pub fn update(&mut self, x: &[f64], y: &[f64]) -> Result<f64, String> {
+        self.update_targets(x, y, self.beta.nrows())
+    }
+
+    fn update_targets(&mut self, x: &[f64], y: &[f64], targets: usize) -> Result<f64, String> {
         let (n, k) = self.beta.shape();
         if x.len() != k || y.len() != n || x[0] != 1. || !x.iter().chain(y).all(|v| v.is_finite()) {
             return Err("expected finite observations and lag block with intercept".into());
@@ -114,6 +118,10 @@ impl Filter {
         for (i, &obs) in y.iter().enumerate() {
             let e = obs - self.forecast[i];
             self.residual[i] = e;
+            // The leading Cholesky block factors the marginal target covariance.
+            if i >= targets {
+                continue;
+            }
             let mut z = e;
             for j in 0..i {
                 z -= self.lower[(i, j)] * self.work[j];
@@ -124,8 +132,8 @@ impl Filter {
             norm += z * z;
             log_det += diag.ln();
         }
-        let score =
-            -log_det - 0.5 * (n as f64 * (std::f64::consts::TAU.ln() + scale.ln()) + norm / scale);
+        let score = -log_det
+            - 0.5 * (targets as f64 * (std::f64::consts::TAU.ln() + scale.ln()) + norm / scale);
         if !score.is_finite() {
             return Err("nonfinite predictive log density".into());
         }
@@ -207,8 +215,40 @@ fn normalize(logs: &mut [f64]) {
 /// Compare lag orders, discounts and prior scales over common outcomes.
 /// Model weights start uniform. Alpha discounts log weights in (0, 1].
 pub fn fit(y: &M, models: &[Model], alpha: f64) -> Result<Output, String> {
+    let columns: Vec<_> = (0..y.ncols()).collect();
+    fit_subsets(
+        y,
+        models,
+        &vec![columns.as_slice(); models.len()],
+        y.ncols(),
+        alpha,
+    )
+}
+
+/// Each candidate selects a panel by column index. The first `targets` indices
+/// must agree across panels. Only their marginal forecast enters the DMA odds.
+pub fn fit_subsets(
+    y: &M,
+    models: &[Model],
+    panels: &[&[usize]],
+    targets: usize,
+    alpha: f64,
+) -> Result<Output, String> {
     let (t, n) = y.shape();
     let m = models.len();
+    if m != panels.len()
+        || targets == 0
+        || panels.iter().any(|cols| {
+            cols.len() < targets
+                || cols[..targets] != panels[0][..targets]
+                || cols
+                    .iter()
+                    .enumerate()
+                    .any(|(j, &i)| i >= n || cols[..j].contains(&i))
+        })
+    {
+        return Err("expected distinct columns and common leading targets".into());
+    }
     let p = models
         .iter()
         .map(|s| s.lags)
@@ -219,24 +259,17 @@ pub fn fit(y: &M, models: &[Model], alpha: f64) -> Result<Output, String> {
     }
     let mut filters = models
         .iter()
-        .map(|&s| Filter::new(n, s))
+        .zip(panels)
+        .map(|(&s, cols)| Filter::new(cols.len(), s))
         .collect::<Result<Vec<_>, _>>()?;
     let mut logs = vec![0.; m];
-    let mut forecast = M::zeros(t - p, n);
+    let mut forecast = M::zeros(t - p, targets);
     let mut weights = M::zeros(t - p, m);
     let mut predicted_weights = M::zeros(t - p, m);
     let mut log_density = M::zeros(t - p, m);
     let mut x = vec![1.; 1 + p * n];
     let mut obs = vec![0.; n];
     for r in 0..t - p {
-        for (j, v) in obs.iter_mut().enumerate() {
-            *v = y[(r + p, j)];
-        }
-        for (l, block) in x[1..].chunks_exact_mut(n).enumerate() {
-            for (j, v) in block.iter_mut().enumerate() {
-                *v = y[(r + p - l - 1, j)];
-            }
-        }
         for v in &mut logs {
             *v *= alpha;
         }
@@ -244,8 +277,15 @@ pub fn fit(y: &M, models: &[Model], alpha: f64) -> Result<Output, String> {
         for (j, f) in filters.iter_mut().enumerate() {
             let prob = logs[j].exp();
             predicted_weights[(r, j)] = prob;
-            let score = f.update(&x[..f.beta.ncols()], &obs)?;
-            for (i, &v) in f.forecast.iter().enumerate() {
+            let cols = panels[j];
+            for (i, &col) in cols.iter().enumerate() {
+                obs[i] = y[(r + p, col)];
+                for lag in 0..f.model.lags {
+                    x[1 + lag * cols.len() + i] = y[(r + p - lag - 1, col)];
+                }
+            }
+            let score = f.update_targets(&x[..f.beta.ncols()], &obs[..cols.len()], targets)?;
+            for (i, &v) in f.forecast.iter().take(targets).enumerate() {
                 forecast[(r, i)] += prob * v;
             }
             log_density[(r, j)] = score;
@@ -343,5 +383,21 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn comparable_marginal_scores() {
+        let model = Model {
+            lags: 1,
+            lambda: 1.,
+            kappa: 1.,
+            shrinkage: 1.,
+        };
+        let y = M::identity(3, 3);
+        let out = fit_subsets(&y, &[model, model], &[&[0], &[0, 1, 2]], 1, 1.).unwrap();
+        assert_eq!(out.forecast.shape(), (2, 1));
+        assert_eq!(out.weights[(0, 0)], 0.5);
+        assert!(out.weights[(1, 0)] > 0.5);
+        assert!(fit_subsets(&y, &[model, model], &[&[0], &[1, 0]], 1, 1.).is_err());
     }
 }

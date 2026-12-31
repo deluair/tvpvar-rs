@@ -1,0 +1,67 @@
+{
+  "kernel": "rolling VAR(2) IRF + cumulative FEVD",
+  "windows": 123,
+  "n": 12,
+  "horizons": 40,
+  "warmups": 2,
+  "samples_ns": {
+    "numpy": [
+      19451375,
+      19337709,
+      19794583,
+      20999917,
+      19629125,
+      19313209,
+      19691250,
+      19253250,
+      19266500
+    ],
+    "clang": [
+      3136000,
+      3075000,
+      2964000,
+      2849000,
+      2765000,
+      2644000,
+      2679000,
+      2723000,
+      2675000
+    ],
+    "rust": [
+      1473542,
+      1459458,
+      1406750,
+      1405417,
+      1402708,
+      1351542,
+      1353125,
+      1349750,
+      1320541
+    ]
+  },
+  "median_ns": {
+    "numpy": 19451375,
+    "clang": 2765000,
+    "rust": 1402708
+  },
+  "speedup": {
+    "numpy": 13.867016513771933,
+    "clang": 1.971187160834614
+  },
+  "sha256": {
+    "numpy": "02988d9ca0a20d6b5c33c5a6028fa5eec470611f8d875968445d36941239c215",
+    "clang": "02988d9ca0a20d6b5c33c5a6028fa5eec470611f8d875968445d36941239c215",
+    "rust": "02988d9ca0a20d6b5c33c5a6028fa5eec470611f8d875968445d36941239c215"
+  },
+  "input_sha256": "f39b5a7cda990f17cd48de0b563f5b4fd890bd3bf955fb9d4cbee77eb6a6e4c3",
+  "dataset_sha256": "d93c0d3a7a77ef83c3af14e46032bb1d02ae3a512b22ab94159a8ca226fcf708",
+  "host": "macOS-27.3.1-arm64-arm-64bit-Mach-O",
+  "arch": "arm64",
+  "cpu": "Apple M5 Max",
+  "python": "3.13.18",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "clang": "Apple clang version 21.0.0 (clang-2100.3.34.2)",
+  "c_flags": "-O3 -ffp-contract=off"
+}
